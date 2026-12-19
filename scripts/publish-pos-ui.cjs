@@ -12,7 +12,7 @@ const { execFileSync } = require("child_process");
 const fs = require("fs");
 const os = require("os");
 const path = require("path");
-const { MANIFEST_FORMAT, packBundle, parseSignedManifest, readBuildInfo, sha256, signManifest, hasRequiredRoutes } = require("../ui-bundle");
+const { MANIFEST_FORMAT, contentDigest, packBundle, parseSignedManifest, readBuildInfo, sha256, signManifest, hasRequiredRoutes } = require("../ui-bundle");
 const { POS_UI_PUBLIC_KEY, POS_UI_CHANNEL_TAG, POS_UI_MANIFEST_NAME } = require("../pos-ui-key");
 
 const REPO = "Kennetox/kensar_pos_desktop";
@@ -54,12 +54,34 @@ const build = readBuildInfo(buildDir);
 if (!build || !hasRequiredRoutes(buildDir)) fail("La compilación no generó pantallas completas.");
 if (build.dirty && !allowDirty) fail("La compilación salió marcada con cambios locales.");
 
-// 3. Empaquetar y firmar.
+// 3. Si las pantallas son idénticas a las publicadas, no se publica nada (las cajas no recargan sin motivo).
+const digest = contentDigest(buildDir);
+const published = (() => {
+  try {
+    const raw = run("curl", ["-fsSL", "--max-time", "20", `https://github.com/${REPO}/releases/download/${POS_UI_CHANNEL_TAG}/${POS_UI_MANIFEST_NAME}`]);
+    return parseSignedManifest(raw, POS_UI_PUBLIC_KEY);
+  } catch {
+    return null;
+  }
+})();
+if (published?.build?.contentSha256 === digest && !args.has("--force")) {
+  console.log(`Sin cambios en las pantallas (iguales a ${published.build.id}): no se publica nada.`);
+  fs.rmSync(buildDir, { recursive: true, force: true });
+  process.exit(0);
+}
+
+// 4. Empaquetar y firmar.
 const bundle = packBundle(buildDir);
 const bundleName = `pos-ui-${build.id}.gz`;
 const payload = {
   format: MANIFEST_FORMAT,
-  build: { id: build.id, builtAt: build.builtAt, commit: build.commit, minDesktopVersion: build.minDesktopVersion },
+  build: {
+    id: build.id,
+    builtAt: build.builtAt,
+    commit: build.commit,
+    minDesktopVersion: build.minDesktopVersion,
+    contentSha256: digest,
+  },
   bundle: {
     url: `https://github.com/${REPO}/releases/download/${POS_UI_CHANNEL_TAG}/${bundleName}`,
     sha256: sha256(bundle),
@@ -85,7 +107,7 @@ if (dryRun) {
   process.exit(0);
 }
 
-// 4. Subir: primero el paquete, después el manifiesto (las cajas nunca ven un manifiesto sin su paquete).
+// 5. Subir: primero el paquete, después el manifiesto (las cajas nunca ven un manifiesto sin su paquete).
 const releaseExists = (() => {
   try {
     run("gh", ["release", "view", POS_UI_CHANNEL_TAG, "-R", REPO, "--json", "tagName"]);
@@ -104,7 +126,7 @@ if (!releaseExists) {
 run("gh", ["release", "upload", POS_UI_CHANNEL_TAG, path.join(outDir, bundleName), "-R", REPO, "--clobber"]);
 run("gh", ["release", "upload", POS_UI_CHANNEL_TAG, path.join(outDir, POS_UI_MANIFEST_NAME), "-R", REPO, "--clobber"]);
 
-// 5. Conservar solo los últimos paquetes (por si una caja aún descarga el anterior).
+// 6. Conservar solo los últimos paquetes (por si una caja aún descarga el anterior).
 const assets = JSON.parse(run("gh", ["release", "view", POS_UI_CHANNEL_TAG, "-R", REPO, "--json", "assets"])).assets
   .filter((asset) => /^pos-ui-.+\.gz$/.test(asset.name))
   .sort((a, b) => String(b.createdAt || b.name).localeCompare(String(a.createdAt || a.name)));

@@ -57,6 +57,19 @@ const listFiles = (dir, base = dir) => {
   return out.sort();
 };
 
+/** Huella del contenido (sin el sello ui-build.json): iguales = mismas pantallas. */
+const contentDigest = (dir) => {
+  const hash = crypto.createHash("sha256");
+  for (const relative of listFiles(dir)) {
+    if (relative === BUILD_FILE) continue;
+    hash.update(relative.split(path.sep).join("/"));
+    hash.update("\0");
+    hash.update(fs.readFileSync(path.join(dir, relative)));
+    hash.update("\0");
+  }
+  return hash.digest("hex");
+};
+
 /** Empaqueta una carpeta pos-ui (lo usa el script de publicación). */
 const packBundle = (dir) => {
   const files = listFiles(dir).map((relative) => ({
@@ -301,6 +314,7 @@ module.exports = {
   MANIFEST_FORMAT,
   PosUiStore,
   buildTime,
+  contentDigest,
   hasRequiredRoutes,
   isCompatible,
   packBundle,
