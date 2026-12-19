@@ -445,6 +445,16 @@ contextBridge.exposeInMainWorld("kensar", {
   installUpdate: () => ipcRenderer.invoke("update:install"),
   cancelUpdateInstall: () => ipcRenderer.invoke("update:cancel"),
   acknowledgeUpdate: () => ipcRenderer.invoke("update:acknowledge"),
+  // Pantallas actualizables sin instalador (ui-bundle.js).
+  getPosUiStatus: () => ipcRenderer.invoke("pos-ui:status"),
+  checkPosUiUpdate: () => ipcRenderer.invoke("pos-ui:check"),
+  applyPosUiUpdate: () => ipcRenderer.invoke("pos-ui:apply"),
+  onPosUiStatus: (handler) => {
+    if (typeof handler !== "function") return () => {};
+    const listener = (_event, payload) => handler(payload);
+    ipcRenderer.on("pos-ui:status", listener);
+    return () => ipcRenderer.removeListener("pos-ui:status", listener);
+  },
   onUpdateStatus: (handler) => {
     const listener = (_event, payload) => handler(payload);
     ipcRenderer.on("update:status", listener);

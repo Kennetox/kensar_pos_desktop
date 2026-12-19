@@ -11,6 +11,8 @@ const { LocalPosStore } = require("./local-store");
 const { createMainDiagnostics } = require("./diagnostics");
 const { createConnectivityState } = require("./connectivity-state");
 const { fetchLoopbackHealth } = require("./health-probe");
+const { PosUiStore, parseSignedManifest } = require("./ui-bundle");
+const { POS_UI_PUBLIC_KEY, POS_UI_CHANNEL_TAG, POS_UI_MANIFEST_NAME } = require("./pos-ui-key");
 
 const POS_ENV = process.env.POS_ENV || "prod";
 // Permite arrancar contra una copia de los datos locales (pruebas y
@@ -34,6 +36,17 @@ const LOCAL_POS_SCHEME = "metrik-pos";
 const LOCAL_POS_HOST = "app";
 const LOCAL_POS_ORIGIN = `${LOCAL_POS_SCHEME}://${LOCAL_POS_HOST}`;
 const LOCAL_POS_DIR = path.join(__dirname, "pos-ui");
+// Pantallas que sirve la caja: las del instalador o unas descargadas más nuevas (ui-bundle.js).
+let activePosDir = LOCAL_POS_DIR;
+let posUiSource = "bundled";
+let posUiStore = null;
+let posUiChecking = null;
+let armLocalPosStartupWatchRef = null;
+const POS_UI_MANIFEST_URL =
+  process.env.POS_UI_MANIFEST_URL ||
+  `https://github.com/Kennetox/kensar_pos_desktop/releases/download/${POS_UI_CHANNEL_TAG}/${POS_UI_MANIFEST_NAME}`;
+const POS_UI_FIRST_CHECK_MS = 20 * 1000;
+const POS_UI_CHECK_INTERVAL_MS = 10 * 60 * 1000;
 const CONFIG_FILE = "station.json";
 const CONFIG_BACKUP_FILE = "station.json.bak";
 const CONFIG_TMP_FILE = "station.json.tmp";
@@ -132,7 +145,7 @@ const buildLocalPosLoginUrl = (config) => {
 };
 
 const hasLocalPosBuild = () =>
-  fs.existsSync(path.join(LOCAL_POS_DIR, "login-pos", "index.html"));
+  fs.existsSync(path.join(activePosDir, "login-pos", "index.html"));
 
 const getLocalPosContentType = (filePath) => {
   const extension = path.extname(filePath).toLowerCase();
@@ -171,8 +184,8 @@ const registerLocalPosProtocol = () => {
     }
 
     const relativePath = pathname === "/" ? "index.html" : pathname.replace(/^\/+/, "");
-    const requestedPath = path.resolve(path.join(LOCAL_POS_DIR, relativePath));
-    const localRoot = `${path.resolve(LOCAL_POS_DIR)}${path.sep}`;
+    const requestedPath = path.resolve(path.join(activePosDir, relativePath));
+    const localRoot = `${path.resolve(activePosDir)}${path.sep}`;
 
     // Next's client router may navigate to /pos (without a trailing slash),
     // even though the static export writes /pos/index.html.  Treat any local
@@ -213,8 +226,8 @@ const resolveLocalPosAsset = (requestUrl) => {
     return null;
   }
   const relativePath = pathname === "/" ? "index.html" : pathname.replace(/^\/+/, "");
-  const requestedPath = path.resolve(path.join(LOCAL_POS_DIR, relativePath));
-  const localRoot = `${path.resolve(LOCAL_POS_DIR)}${path.sep}`;
+  const requestedPath = path.resolve(path.join(activePosDir, relativePath));
+  const localRoot = `${path.resolve(activePosDir)}${path.sep}`;
   if (!requestedPath.startsWith(localRoot)) return null;
   try {
     if (fs.existsSync(requestedPath) && fs.statSync(requestedPath).isDirectory()) {
@@ -1187,12 +1200,17 @@ const createWindow = () => {
     clearLocalPosStartupWatch();
     localPosStartupTimer = setTimeout(() => {
       console.error("La interfaz POS local no confirmó el arranque a tiempo.");
+      // Unas pantallas descargadas que no arrancan: se descartan y se vuelve a las del instalador.
+      if (posUiSource === "downloaded" && fallbackToBundledPosUi("No arrancó a tiempo")) {
+        return;
+      }
       loadOfflineScreen({
         reason: "La interfaz local tardó demasiado en iniciar.",
         code: -2,
       });
     }, LOCAL_POS_STARTUP_TIMEOUT_MS);
   };
+  armLocalPosStartupWatchRef = armLocalPosStartupWatch;
 
   mainWindow.webContents.on(
     "did-fail-load",
@@ -1260,11 +1278,113 @@ const createWindow = () => {
   }
 };
 
+const initializePosUi = () => {
+  try {
+    posUiStore = new PosUiStore({
+      userDataDir: app.getPath("userData"),
+      bundledDir: LOCAL_POS_DIR,
+      appVersion: app.getVersion(),
+    });
+    const active = posUiStore.prepareStartup();
+    activePosDir = active.dir;
+    posUiSource = active.source;
+    if (active.source === "downloaded") posUiStore.beginVerification(active.info.id);
+    console.info("Pantallas de la caja:", active.source, active.info?.id || "sin sello");
+  } catch (error) {
+    console.error("No pudimos preparar las pantallas descargadas; se usan las del instalador:", error);
+    activePosDir = LOCAL_POS_DIR;
+    posUiSource = "bundled";
+  }
+};
+
+const fallbackToBundledPosUi = (reason) => {
+  if (!posUiStore || posUiSource !== "downloaded") return false;
+  try {
+    const state = posUiStore.readState();
+    if (state.active) posUiStore.markBad(state.active, reason);
+  } catch (error) {
+    console.error("No pudimos descartar las pantallas descargadas:", error);
+  }
+  activePosDir = LOCAL_POS_DIR;
+  posUiSource = "bundled";
+  if (mainWindow && !mainWindow.isDestroyed() && hasLocalPosBuild()) {
+    armLocalPosStartupWatchRef?.();
+    mainWindow.loadURL(buildLocalPosLoginUrl(loadConfig()));
+  }
+  return true;
+};
+
+const getPosUiStatus = () => {
+  if (!posUiStore) return { source: posUiSource, active: null, staged: null, bundled: null };
+  const state = posUiStore.readState();
+  const active = posUiStore.resolveActive(state);
+  const staged = posUiStore.usable(state.staged, state);
+  return {
+    source: posUiSource,
+    active: posUiSource === "downloaded" ? active.info : posUiStore.bundledInfo(),
+    bundled: posUiStore.bundledInfo(),
+    staged: staged?.info || null,
+    lastCheckedAt: state.lastCheckedAt,
+    lastError: state.lastError,
+  };
+};
+
+const publishPosUiStatus = () => {
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    mainWindow.webContents.send("pos-ui:status", getPosUiStatus());
+  }
+};
+
+const fetchBuffer = async (url, timeoutMs) => {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const response = await net.fetch(url, { signal: controller.signal, cache: "no-store" });
+    if (!response.ok) throw new Error(`HTTP ${response.status}`);
+    return Buffer.from(await response.arrayBuffer());
+  } finally {
+    clearTimeout(timer);
+  }
+};
+
+// Busca pantallas nuevas publicadas; si hay, las descarga, verifica y deja listas para aplicar.
+const checkPosUiUpdate = () => {
+  if (!posUiStore) return Promise.resolve(null);
+  if (posUiChecking) return posUiChecking;
+  posUiChecking = (async () => {
+    try {
+      const raw = await fetchBuffer(POS_UI_MANIFEST_URL, 15_000);
+      const manifest = parseSignedManifest(raw.toString("utf8"), POS_UI_PUBLIC_KEY);
+      if (posUiStore.shouldDownload(manifest.build)) {
+        console.info("Descargando pantallas nuevas", manifest.build.id);
+        const bundle = await fetchBuffer(manifest.bundle.url, 5 * 60 * 1000);
+        posUiStore.stage(manifest.build, bundle, manifest.bundle);
+      }
+      posUiStore.update({ lastCheckedAt: new Date().toISOString(), lastError: null });
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      // Sin internet o sin canal publicado: se reintenta en la siguiente vuelta.
+      console.warn("No pudimos revisar las pantallas nuevas:", message);
+      try {
+        posUiStore.update({ lastCheckedAt: new Date().toISOString(), lastError: message.slice(0, 300) });
+      } catch {
+        // el estado es solo informativo
+      }
+    } finally {
+      posUiChecking = null;
+      publishPosUiStatus();
+    }
+    return getPosUiStatus();
+  })();
+  return posUiChecking;
+};
+
 app.whenReady().then(async () => {
   registerLocalPosProtocol();
   installApiNetworkDiagnostics();
   ensureDeviceInfo();
   initializeLocalPosStore();
+  initializePosUi();
   try {
     await startLocalPosServer();
   } catch (error) {
@@ -1277,6 +1397,8 @@ app.whenReady().then(async () => {
   autoUpdater.logger = console;
   void desktopUpdates.check();
   setInterval(() => { void desktopUpdates.check(); }, 6 * 60 * 60 * 1000);
+  setTimeout(() => { void checkPosUiUpdate(); }, POS_UI_FIRST_CHECK_MS);
+  setInterval(() => { void checkPosUiUpdate(); }, POS_UI_CHECK_INTERVAL_MS);
 
   app.on("activate", () => {
     if (BrowserWindow.getAllWindows().length === 0) createWindow();
@@ -1557,7 +1679,37 @@ ipcMain.handle("offline:sync:request", async () => runOfflineOutboxSync());
 
 ipcMain.handle("pos-ui:ready", () => {
   clearLocalPosStartupWatch();
+  try {
+    posUiStore?.markVerified();
+  } catch (error) {
+    console.error("No pudimos confirmar las pantallas descargadas:", error);
+  }
   return true;
+});
+
+ipcMain.handle("pos-ui:status", () => getPosUiStatus());
+
+ipcMain.handle("pos-ui:check", async () => {
+  await checkPosUiUpdate();
+  return getPosUiStatus();
+});
+
+// La pantalla lo pide cuando es un momento seguro (sin cobro en curso): cambia de carpeta y recarga.
+ipcMain.handle("pos-ui:apply", () => {
+  if (!posUiStore || !mainWindow || mainWindow.isDestroyed()) return getPosUiStatus();
+  try {
+    const applied = posUiStore.applyStaged();
+    if (applied) {
+      activePosDir = applied.dir;
+      posUiSource = applied.source;
+      console.info("Pantallas actualizadas a", applied.info.id);
+      armLocalPosStartupWatchRef?.();
+      mainWindow.webContents.reloadIgnoringCache();
+    }
+  } catch (error) {
+    console.error("No pudimos aplicar las pantallas descargadas:", error);
+  }
+  return getPosUiStatus();
 });
 
 ipcMain.handle("config:set", (_, payload) => {

@@ -1,6 +1,6 @@
 {
   "name": "kensar_pos_desktop",
-  "version": "1.0.21",
+  "version": "1.0.22",
   "description": "",
   "main": "main.js",
   "scripts": {
@@ -41,7 +41,9 @@
       "renderer/**",
       "pos-ui/**",
       "package.json",
-      "update-controller.js"
+      "update-controller.js",
+      "pos-ui-key.js",
+      "ui-bundle.js"
     ],
     "directories": {
       "output": "dist"
