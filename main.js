@@ -1293,10 +1293,30 @@ app.on("window-all-closed", () => {
   if (process.platform !== "darwin") app.quit();
 });
 
+// Intentos de instalación (sobreviven al reinicio): si la caja vuelve a abrir en la versión vieja,
+// la pantalla insiste hasta completar la actualización. Ver update-controller.js.
+const UPDATE_ATTEMPTS_FILE = "update-attempts.json";
+const updateAttemptsStore = {
+  read: () => {
+    const filePath = getConfigPath(UPDATE_ATTEMPTS_FILE);
+    if (!fs.existsSync(filePath)) return null;
+    return JSON.parse(fs.readFileSync(filePath, "utf8"));
+  },
+  write: (record) => {
+    const filePath = getConfigPath(UPDATE_ATTEMPTS_FILE);
+    if (!record) {
+      fs.rmSync(filePath, { force: true });
+      return;
+    }
+    fs.writeFileSync(filePath, JSON.stringify(record), "utf8");
+  },
+};
+
 const desktopUpdates = createUpdateController({
   updater: autoUpdater,
   supported: app.isPackaged && process.platform === "win32",
   version: app.getVersion(),
+  attempts: updateAttemptsStore,
   publish: (payload) => {
     if (payload.status === "error") isQuitting = false;
     if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send("update:status", payload);
@@ -1313,6 +1333,7 @@ ipcMain.handle("update:get", () => desktopUpdates.getState());
 ipcMain.handle("update:check", () => desktopUpdates.check());
 ipcMain.handle("update:install", () => desktopUpdates.scheduleInstall());
 ipcMain.handle("update:cancel", () => desktopUpdates.cancelInstall());
+ipcMain.handle("update:acknowledge", () => desktopUpdates.acknowledgeUpdated());
 
 ipcMain.handle("config:get", () => {
   return loadConfig();

@@ -444,6 +444,7 @@ contextBridge.exposeInMainWorld("kensar", {
   checkForUpdates: () => ipcRenderer.invoke("update:check"),
   installUpdate: () => ipcRenderer.invoke("update:install"),
   cancelUpdateInstall: () => ipcRenderer.invoke("update:cancel"),
+  acknowledgeUpdate: () => ipcRenderer.invoke("update:acknowledge"),
   onUpdateStatus: (handler) => {
     const listener = (_event, payload) => handler(payload);
     ipcRenderer.on("update:status", listener);
