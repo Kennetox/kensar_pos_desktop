@@ -1,6 +1,6 @@
 {
   "name": "kensar_pos_desktop",
-  "version": "1.0.20",
+  "version": "1.0.21",
   "description": "",
   "main": "main.js",
   "scripts": {
@@ -59,13 +59,12 @@
       "icon": "assets/metriklogo_square.ico"
     },
     "nsis": {
-      "oneClick": false,
-      "perMachine": true,
-      "allowElevation": true,
-      "allowToChangeInstallationDirectory": false,
+      "oneClick": true,
+      "perMachine": false,
       "createDesktopShortcut": "always",
       "createStartMenuShortcut": true,
-      "shortcutName": "Metrik POS - Caja"
+      "shortcutName": "Metrik POS - Caja",
+      "include": "build/installer.nsh"
     }
   }
 }
