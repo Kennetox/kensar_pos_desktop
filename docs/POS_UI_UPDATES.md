@@ -31,10 +31,16 @@ Solo si la interfaz usa algo nuevo de la app (preload/main: impresión, cajón, 
 caso sube `minDesktopVersion` en `kensar_frontend/desktop-pos/ui-compat.json` a la versión de la app que lo trae:
 las cajas más viejas siguen con sus pantallas hasta instalarla.
 
-## Proceso de despliegue
+## Proceso de despliegue (automático)
 
-Backend → web (Vercel) → `node scripts/publish-pos-ui.cjs` en este repo. Para probar sin subir:
-`node scripts/publish-pos-ui.cjs --dry-run`.
+Cada push a `main` de `kensar_frontend` que toque la interfaz ejecuta su workflow
+`.github/workflows/publish-pos-ui.yml`: pruebas del POS, compilación, firma y publicación en `pos-ui-channel` con este
+mismo script (`POS_UI_CI=1`). Secretos del repo del frontend: `POS_UI_SIGNING_KEY` (clave privada) y
+`POS_UI_PUBLISH_TOKEN` (token de grano fino con «Contents: read and write» solo sobre kensar_pos_desktop; si caduca,
+el workflow falla y hay que renovarlo).
+
+A mano (si el workflow falla o para volver a publicar): `node scripts/publish-pos-ui.cjs` en este repo con el frontend
+en `origin/main`. Para probar sin subir: `node scripts/publish-pos-ui.cjs --dry-run`.
 
 ## Clave de firma
 

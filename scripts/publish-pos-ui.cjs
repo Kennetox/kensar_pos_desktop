@@ -22,7 +22,9 @@ const dryRun = args.has("--dry-run");
 const allowDirty = args.has("--allow-dirty");
 
 const desktopRoot = path.resolve(__dirname, "..");
-const frontendRoot = path.resolve(desktopRoot, "..", "kensar_frontend");
+const frontendRoot = path.resolve(process.env.POS_UI_FRONTEND_DIR || path.join(desktopRoot, "..", "kensar_frontend"));
+// En GitHub Actions el frontend es justo el commit que se subió: no hace falta compararlo con origin/main.
+const inCi = process.env.POS_UI_CI === "1";
 const outDir = path.join(desktopRoot, "dist", "pos-ui-channel");
 
 const run = (cmd, cmdArgs, options = {}) => execFileSync(cmd, cmdArgs, { encoding: "utf8", ...options }).trim();
@@ -34,10 +36,12 @@ const fail = (message) => {
 // 1. El frontend debe ser exactamente lo publicado en main.
 const status = run("git", ["status", "--porcelain", "--", "app", "lib", "desktop-pos", "public", "scripts"], { cwd: frontendRoot });
 if (status && !allowDirty) fail("El frontend tiene cambios sin commit (usa --allow-dirty solo para pruebas).");
-run("git", ["fetch", "-q", "origin", "main"], { cwd: frontendRoot });
-const head = run("git", ["rev-parse", "HEAD"], { cwd: frontendRoot });
-const remote = run("git", ["rev-parse", "origin/main"], { cwd: frontendRoot });
-if (head !== remote && !allowDirty) fail("El frontend local no coincide con origin/main: publica primero la web.");
+if (!inCi) {
+  run("git", ["fetch", "-q", "origin", "main"], { cwd: frontendRoot });
+  const head = run("git", ["rev-parse", "HEAD"], { cwd: frontendRoot });
+  const remote = run("git", ["rev-parse", "origin/main"], { cwd: frontendRoot });
+  if (head !== remote && !allowDirty) fail("El frontend local no coincide con origin/main: publica primero la web.");
+}
 
 // 2. Compilar a una carpeta temporal (no toca pos-ui/ del instalador).
 const buildDir = fs.mkdtempSync(path.join(os.tmpdir(), "metrik-pos-ui-"));
@@ -64,8 +68,9 @@ const payload = {
   publishedAt: new Date().toISOString(),
 };
 const keyFile = process.env.POS_UI_SIGNING_KEY_FILE || path.join(os.homedir(), ".metrik", "pos-ui-signing-key.pem");
-if (!fs.existsSync(keyFile)) fail(`No encuentro la clave de firma en ${keyFile}.`);
-const manifest = signManifest(payload, fs.readFileSync(keyFile, "utf8"));
+const signingKey = process.env.POS_UI_SIGNING_KEY || (fs.existsSync(keyFile) ? fs.readFileSync(keyFile, "utf8") : "");
+if (!signingKey.trim()) fail(`No encuentro la clave de firma (POS_UI_SIGNING_KEY o ${keyFile}).`);
+const manifest = signManifest(payload, signingKey);
 parseSignedManifest(manifest, POS_UI_PUBLIC_KEY); // la clave privada corresponde a la de las cajas
 
 fs.rmSync(outDir, { recursive: true, force: true });
